@@ -1,0 +1,100 @@
+import contextvars
+import os
+from pathlib import Path
+from typing import Any
+
+from agents.code_scaffold_agent import CodeScaffoldAgent
+from agents.documentation_agent import DocumentationAgent
+from agents.github_repo_agent import GitHubRepoAgent
+from agents.issue_feedback_agent import IssueFeedbackAgent
+from agents.orchestrator_agent import OrchestratorAgent
+from agents.project_spec_agent import ProjectSpecAgent
+from message_bus import MessageBus
+from models import make_message
+ROOT_DIR = Path(__file__).resolve().parent.parent
+DIST_DIR = ROOT_DIR / "dashboard" / "dist"
+ACTIVE_GITHUB_TOKEN: contextvars.ContextVar[str | None] = contextvars.ContextVar(
+    "ACTIVE_GITHUB_TOKEN", default=None
+)
+
+
+def get_current_github_token() -> str | None:
+    """Read inside GitHubRepoAgent only when pushing; never log or store in bus payloads."""
+    return ACTIVE_GITHUB_TOKEN.get()
+
+
+def _run_agents_sync(
+    run_id: str,
+    idea: str,
+    push_to_github: bool,
+    github_token: str | None,
+    repo_name: str | None,
+    max_rounds: int = 200,
+) -> dict[str, Any]:
+    """
+    Inline wrapper around your existing 6-agent bus.
+    Tokens stay out of bus message payloads so bus.history never leaks them.
+    """
+    run_output_dir = ROOT_DIR / "outputs" / "generated_repo" / run_id
+    run_output_dir.mkdir(parents=True, exist_ok=True)
+
+    bus = MessageBus()
+    handlers = {
+        "orchestrator": OrchestratorAgent(bus),
+        "project_spec": ProjectSpecAgent(bus),
+        "code_scaffold": CodeScaffoldAgent(bus),
+        "documentation": DocumentationAgent(bus),
+        "github_repo": GitHubRepoAgent(bus),
+        "issue_feedback": IssueFeedbackAgent(bus),
+    }
+
+    first_message = make_message(
+        from_agent="system",
+        to_agent="orchestrator",
+        message_type="task",
+        payload={
+            "idea": idea,
+            "focus": "Decompose the idea into tasks for sub-agents",
+            "output_dir": str(run_output_dir),
+            "push_to_github": push_to_github,
+            "repo_name": repo_name,
+        },
+        parent_message_id=None,
+    )
+    bus.send(first_message)
+
+    round_no = 1
+    github_repo_url: str | None = None
+
+    token_ctx = ACTIVE_GITHUB_TOKEN.set(github_token)
+    prev_env_token = os.environ.get("GITHUB_TOKEN")
+    if github_token:
+        os.environ["GITHUB_TOKEN"] = github_token
+
+    try:
+        while not bus.is_empty() and round_no <= max_rounds:
+            msg = bus.receive()
+            if msg is None:
+                break
+
+            to_agent = msg.get("to_agent") or msg.get("toagent") or ""
+            agent = handlers.get(to_agent)
+            if agent is not None:
+                outcome = agent.process(msg)
+                if isinstance(outcome, dict) and outcome.get("github_repo_url"):
+                    github_repo_url = outcome["github_repo_url"]
+            round_no += 1
+    finally:
+        ACTIVE_GITHUB_TOKEN.reset(token_ctx)
+        if github_token:
+            if prev_env_token is None:
+                os.environ.pop("GITHUB_TOKEN", None)
+            else:
+                os.environ["GITHUB_TOKEN"] = prev_env_token
+
+    return {
+        "rounds": round_no - 1,
+        "repo_path": str(run_output_dir),
+        "github_repo_url": github_repo_url,
+        "history_count": len(getattr(bus, "history", [])),
+    }
