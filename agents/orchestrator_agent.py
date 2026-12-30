@@ -79,6 +79,8 @@ class OrchestratorAgent:
                     or payload.get("oauth_token")
                 ),
                 "github_user_id": payload.get("github_user_id"),
+                "revision_round": 0,
+                "github_pushed_revision": False,
             }
             self.runs[run_key] = state
 
@@ -149,10 +151,13 @@ class OrchestratorAgent:
             )
 
         elif sender == "documentation":
-            revision_round = payload.get("revision_round", 0)
+            revision_round = int(payload.get("revision_round", state.get("revision_round", 0)))
+            state["revision_round"] = revision_round
             repo_path = payload.get("repo_path") or state.get("repo_path") or state.get("output_dir", "")
-            if revision_round > 0:
-                print("[orchestrator] Revision loop complete.")
+
+            if revision_round > 0 and state.get("github_pushed_revision"):
+                print("[orchestrator] Revised documentation already pushed to GitHub. Pipeline complete.")
+                self.runs.pop(run_key, None)
                 return
 
             task_payload = self._base_payload(state, payload)
@@ -163,6 +168,7 @@ class OrchestratorAgent:
                     "repo_path": repo_path,
                     "scaffold": deepcopy(payload.get("scaffold", {})),
                     "generated_docs": deepcopy(payload.get("generated_docs", {})),
+                    "revision_round": revision_round,
                 }
             )
             self.bus.send(
@@ -177,6 +183,14 @@ class OrchestratorAgent:
 
         elif sender == "github_repo":
             repo_path = payload.get("repo_path") or state.get("repo_path") or state.get("output_dir", "")
+            revision_round = int(payload.get("revision_round", state.get("revision_round", 0)))
+
+            if revision_round > 0:
+                state["github_pushed_revision"] = True
+                print("[orchestrator] Revised documentation pushed to GitHub. Pipeline complete.")
+                self.runs.pop(run_key, None)
+                return
+
             task_payload = self._base_payload(state, payload)
             task_payload.update(
                 {
@@ -186,6 +200,7 @@ class OrchestratorAgent:
                     "scaffold": deepcopy(payload.get("scaffold", {})),
                     "generated_docs": deepcopy(payload.get("generated_docs", {})),
                     "github_repo_url": payload.get("github_repo_url", ""),
+                    "revision_round": revision_round,
                 }
             )
             self.bus.send(
@@ -206,6 +221,7 @@ class OrchestratorAgent:
                 revision_notes = "\n".join(
                     [f"- {i.get('title', '')}: {i.get('body', '')}" for i in proposed_issues]
                 )
+                state["revision_round"] = 1
                 task_payload = self._base_payload(state, payload)
                 task_payload.update(
                     {
