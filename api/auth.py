@@ -15,9 +15,9 @@ router = APIRouter(prefix="/api", tags=["auth"])
 CLIENT_ID = os.environ["GITHUB_OAUTH_CLIENT_ID"]
 CLIENT_SECRET = os.environ["GITHUB_OAUTH_CLIENT_SECRET"]
 CALLBACK_URL = os.environ.get(
-    "GITHUB_OAUTH_CALLBACK_URL", "http://localhost:8000/api/auth/github/callback"
+    "GITHUB_OAUTH_CALLBACK_URL", "https://repopilot-demo-4bcq.onrender.com", "http://localhost:8000/api/auth/github/callback"
 )
-FRONTEND_URL = os.environ.get("FRONTEND_URL", "http://localhost:5173")
+FRONTEND_URL = os.environ.get("FRONTEND_URL", "https://repopilot-demo-4bcq.onrender.com", "http://localhost:5173")
 COOKIE_NAME = "repopilot_session"
 FERNET = Fernet(os.environ["TOKEN_ENC_KEY"].encode())
 
