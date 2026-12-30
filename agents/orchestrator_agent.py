@@ -5,19 +5,31 @@ class OrchestratorAgent:
     def __init__(self, bus):
         self.name = "orchestrator"
         self.bus = bus
+        self.run_output_dir = ""
+        self.run_repo_name = None
+
+    def _sender(self, message: dict) -> str:
+        return message.get("fromagent") or message.get("from_agent") or ""
+
+    def _msg_id(self, message: dict):
+        return message.get("messageid") or message.get("message_id")
 
     def process(self, message):
         print(f"\n[{self.name}] Received message:")
         print(message)
 
-        sender = message.get("from_agent") or message.get("fromagent") or ""
-        parent_id = message.get("message_id") or message.get("messageid")
+        sender = self._sender(message)
+        parent_id = self._msg_id(message)
         payload = message.get("payload") or {}
 
         if sender == "system":
             idea = payload.get("idea", "")
             focus = payload.get("focus", "")
-            output_dir = payload.get("output_dir", "")
+            output_dir = payload.get("output_dir") or self.run_output_dir
+            repo_name = payload.get("repo_name")
+
+            self.run_output_dir = output_dir
+            self.run_repo_name = repo_name
 
             print(f"[orchestrator] Project idea: {idea}")
             print(f"[orchestrator] Focus: {focus}")
@@ -30,7 +42,11 @@ class OrchestratorAgent:
                 payload={
                     "idea": idea,
                     "output_dir": output_dir,
-                    "focus": "Create a structured open-source project specification including users, problem, core features, repo goals, docs needs, and roadmap inputs.",
+                    "repo_name": repo_name,
+                    "focus": (
+                        "Create a structured open-source project specification including "
+                        "users, problem, core features, repo goals, docs needs, and roadmap inputs."
+                    ),
                 },
                 parent_message_id=parent_id,
             )
@@ -43,7 +59,8 @@ class OrchestratorAgent:
             print(payload)
 
             idea = payload.get("idea", "")
-            output_dir = payload.get("output_dir", "")
+            output_dir = payload.get("output_dir") or self.run_output_dir
+            repo_name = payload.get("repo_name") or self.run_repo_name
             specification = payload.get("specification", {})
 
             print("[orchestrator] Sending task to Code Scaffold Agent...")
@@ -55,6 +72,7 @@ class OrchestratorAgent:
                 payload={
                     "idea": idea,
                     "output_dir": output_dir,
+                    "repo_name": repo_name,
                     "focus": "Generate a starter repository scaffold from the approved project specification.",
                     "specification": specification,
                 },
@@ -70,8 +88,9 @@ class OrchestratorAgent:
 
             idea = payload.get("idea", "")
             specification = payload.get("specification", {})
-            repo_path = payload.get("repo_path", "")
-            output_dir = payload.get("output_dir") or repo_path
+            repo_path = payload.get("repo_path") or payload.get("output_dir") or self.run_output_dir
+            output_dir = payload.get("output_dir") or self.run_output_dir or repo_path
+            repo_name = payload.get("repo_name") or self.run_repo_name
             scaffold = payload.get("scaffold", {})
 
             print("[orchestrator] Sending task to Documentation Agent...")
@@ -83,6 +102,7 @@ class OrchestratorAgent:
                 payload={
                     "idea": idea,
                     "output_dir": output_dir,
+                    "repo_name": repo_name,
                     "focus": "Generate project documentation for the scaffolded repository.",
                     "specification": specification,
                     "repo_path": repo_path,
@@ -101,8 +121,9 @@ class OrchestratorAgent:
 
             idea = payload.get("idea", "")
             specification = payload.get("specification", {})
-            repo_path = payload.get("repo_path", "")
-            output_dir = payload.get("output_dir") or repo_path
+            repo_path = payload.get("repo_path") or payload.get("output_dir") or self.run_output_dir
+            output_dir = payload.get("output_dir") or self.run_output_dir or repo_path
+            repo_name = payload.get("repo_name") or self.run_repo_name
             scaffold = payload.get("scaffold", {})
             generated_docs = payload.get("generated_docs", {})
             revision_round = payload.get("revision_round", 0)
@@ -122,6 +143,7 @@ class OrchestratorAgent:
                 payload={
                     "idea": idea,
                     "output_dir": output_dir,
+                    "repo_name": repo_name,
                     "focus": "Create or sync the generated repository to GitHub.",
                     "specification": specification,
                     "repo_path": repo_path,
@@ -140,8 +162,9 @@ class OrchestratorAgent:
 
             idea = payload.get("idea", "")
             specification = payload.get("specification", {})
-            repo_path = payload.get("repo_path", "")
-            output_dir = payload.get("output_dir") or repo_path
+            repo_path = payload.get("repo_path") or payload.get("output_dir") or self.run_output_dir
+            output_dir = payload.get("output_dir") or self.run_output_dir or repo_path
+            repo_name = payload.get("repo_name") or self.run_repo_name
             scaffold = payload.get("scaffold", {})
             generated_docs = payload.get("generated_docs", {})
             github_repo_url = payload.get("github_repo_url", "")
@@ -155,6 +178,7 @@ class OrchestratorAgent:
                 payload={
                     "idea": idea,
                     "output_dir": output_dir,
+                    "repo_name": repo_name,
                     "focus": "Review generated outputs and propose follow-up issues.",
                     "specification": specification,
                     "repo_path": repo_path,
@@ -174,8 +198,9 @@ class OrchestratorAgent:
 
             idea = payload.get("idea", "")
             specification = payload.get("specification", {})
-            repo_path = payload.get("repo_path", "")
-            output_dir = payload.get("output_dir") or repo_path
+            repo_path = payload.get("repo_path") or payload.get("output_dir") or self.run_output_dir
+            output_dir = payload.get("output_dir") or self.run_output_dir or repo_path
+            repo_name = payload.get("repo_name") or self.run_repo_name
             scaffold = payload.get("scaffold", {})
             generated_docs = payload.get("generated_docs", {})
             revision_needed = payload.get("revision_needed", False)
@@ -199,7 +224,11 @@ class OrchestratorAgent:
                     payload={
                         "idea": idea,
                         "output_dir": output_dir,
-                        "focus": "Revise the project documentation based on issue feedback and improve clarity, completeness, and contributor readiness.",
+                        "repo_name": repo_name,
+                        "focus": (
+                            "Revise the project documentation based on issue feedback and improve "
+                            "clarity, completeness, and contributor readiness."
+                        ),
                         "specification": specification,
                         "repo_path": repo_path,
                         "scaffold": scaffold,

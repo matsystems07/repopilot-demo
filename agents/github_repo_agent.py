@@ -21,6 +21,11 @@ except Exception:  # Allows standalone CLI runs if api.main isn't loaded
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DOWNLOADS_ROOT = (REPO_ROOT / "outputs" / "downloads").resolve()
+PROTECTED_REPOS = {
+    r.strip().lower()
+    for r in os.getenv("PROTECTED_GITHUB_REPOS", "matsystems07/repopilot-demo").split(",")
+    if r.strip()
+}
 
 
 @contextmanager
@@ -55,18 +60,23 @@ class GitHubRepoAgent:
         if not repo_path:
             return ""
         src = Path(repo_path).resolve()
-        if not src.exists() or not src.is_dir() or src == REPO_ROOT.resolve():
+        root_resolved = REPO_ROOT.resolve()
+        if (
+            not src.exists()
+            or not src.is_dir()
+            or src == root_resolved
+            or src == DOWNLOADS_ROOT
+        ):
             return ""
 
         DOWNLOADS_ROOT.mkdir(parents=True, exist_ok=True)
         archive_base = DOWNLOADS_ROOT / self._safe_archive_name(idea, src)
-        zip_path = shutil.make_archive(
+        return shutil.make_archive(
             base_name=str(archive_base),
             format="zip",
             root_dir=str(src.parent),
             base_dir=src.name,
         )
-        return zip_path
 
     def _emit_result(
         self,
@@ -124,7 +134,8 @@ class GitHubRepoAgent:
         idea = payload.get("idea", "")
         focus = payload.get("focus", "Push generated repository to GitHub")
         specification = payload.get("specification") or {}
-        repo_path = payload.get("repo_path", "")
+        repo_path = payload.get("repo_path") or payload.get("output_dir") or ""
+        repo_name = payload.get("repo_name")
         scaffold = payload.get("scaffold") or {}
         generated_docs = payload.get("generated_docs") or {}
         parent_message_id = message.get("message_id") or message.get("messageid")
@@ -136,7 +147,7 @@ class GitHubRepoAgent:
         token = get_current_github_token() or os.getenv("GITHUB_TOKEN")
 
         with _scoped_github_token(token):
-            if not token or not github_env_ready():
+            if not token or not github_env_ready(token):
                 print(
                     f"[{self.name}] No GitHub account/token active. "
                     "Skipping remote repo and keeping local download bundle."
@@ -155,9 +166,20 @@ class GitHubRepoAgent:
 
             try:
                 print(f"[{self.name}] Ensuring GitHub repo exists...")
-                repo, was_created = ensure_github_repo(private=False, auto_init=True)
+                repo, was_created = ensure_github_repo(
+                    private=False,
+                    auto_init=True,
+                    token=token,
+                    repo_name=repo_name,
+                    idea=idea,
+                    create_new=True,
+                )
 
-                print(f"[{self.name}] Syncing local files to GitHub...")
+                full_name = (getattr(repo, "full_name", "") or "").lower()
+                if full_name in PROTECTED_REPOS:
+                    raise RuntimeError(f"Refusing to push generated repo to protected repo: {repo.full_name}")
+
+                print(f"[{self.name}] Syncing local files to GitHub ({repo.full_name})...")
                 uploaded_files = sync_local_repo_to_github(
                     repo=repo,
                     repo_path=repo_path,
