@@ -2,6 +2,9 @@ import asyncio
 import contextvars
 import json
 import os
+import re
+import shutil
+import tempfile
 import uuid
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
@@ -15,6 +18,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session, sessionmaker
+from starlette.background import BackgroundTask
 
 from agents.code_scaffold_agent import CodeScaffoldAgent
 from agents.documentation_agent import DocumentationAgent
@@ -30,6 +34,8 @@ from .models import Base, PipelineRun
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 DIST_DIR = ROOT_DIR / "dashboard" / "dist"
+DOWNLOADS_DIR = (ROOT_DIR / "outputs" / "downloads").resolve()
+GENERATED_ROOT = (ROOT_DIR / "outputs" / "generated_repo").resolve()
 
 ACTIVE_GITHUB_TOKEN: contextvars.ContextVar[str | None] = contextvars.ContextVar(
     "ACTIVE_GITHUB_TOKEN", default=None
@@ -95,6 +101,33 @@ class LaunchRequest(BaseModel):
     repo_name: str | None = Field(default=None, max_length=120)
 
 
+def _safe_run_id(run_id: str) -> str:
+    if not re.fullmatch(r"[A-Za-z0-9_-]{4,64}", run_id):
+        raise HTTPException(status_code=400, detail="Invalid run_id")
+    return run_id
+
+
+def _resolve_repo_dir(run_id: str, repo_path: str | None) -> Path | None:
+    candidates: list[Path] = []
+    if repo_path:
+        raw = Path(repo_path)
+        candidates.append(raw if raw.is_absolute() else (ROOT_DIR / raw))
+    candidates.append(GENERATED_ROOT / run_id)
+
+    root_resolved = ROOT_DIR.resolve()
+    for cand in candidates:
+        resolved = cand.resolve()
+        if (
+            resolved.exists()
+            and resolved.is_dir()
+            and resolved != root_resolved
+            and resolved != GENERATED_ROOT
+            and GENERATED_ROOT in resolved.parents
+        ):
+            return resolved
+    return None
+
+
 @app.get("/api/health")
 def health():
     return {"status": "ok"}
@@ -133,6 +166,60 @@ def list_runs(
     }
 
 
+@app.get("/api/runs/{run_id}/download")
+def download_run_repo(
+    run_id: str,
+    db: Session = Depends(get_db),
+    repopilot_session: str | None = Cookie(default=None),
+):
+    safe_id = _safe_run_id(run_id)
+    record = db.query(PipelineRun).filter(PipelineRun.id == safe_id).first()
+    if not record:
+        raise HTTPException(status_code=404, detail="Run not found")
+
+    if record.github_user_id is not None:
+        sess = auth_module.get_active_session(db, repopilot_session)
+        if not sess or sess.github_user_id != record.github_user_id:
+            raise HTTPException(status_code=403, detail="Not authorized to download this run")
+
+    # 1. Serve pre-bundled zip if present in outputs/downloads
+    if DOWNLOADS_DIR.is_dir():
+        for zip_file in DOWNLOADS_DIR.glob(f"*{safe_id}*.zip"):
+            resolved_zip = zip_file.resolve()
+            if DOWNLOADS_DIR in resolved_zip.parents and resolved_zip.is_file():
+                return FileResponse(
+                    path=resolved_zip,
+                    media_type="application/zip",
+                    filename=f"repopilot-{safe_id}.zip",
+                )
+
+    # 2. Otherwise bundle the generated repo folder into a temp zip and delete after send
+    repo_dir = _resolve_repo_dir(safe_id, record.repo_path)
+    if not repo_dir:
+        raise HTTPException(
+            status_code=404,
+            detail="Generated repository files are no longer available on disk.",
+        )
+
+    tmp_dir = Path(tempfile.mkdtemp(prefix="repopilot_dl_"))
+    archive_base = tmp_dir / f"repopilot-{safe_id}"
+    zip_path = Path(
+        shutil.make_archive(
+            base_name=str(archive_base),
+            format="zip",
+            root_dir=str(repo_dir.parent),
+            base_dir=repo_dir.name,
+        )
+    )
+
+    return FileResponse(
+        path=zip_path,
+        media_type="application/zip",
+        filename=f"repopilot-{safe_id}.zip",
+        background=BackgroundTask(shutil.rmtree, tmp_dir, ignore_errors=True),
+    )
+
+
 def _run_agents_sync(
     run_id: str,
     idea: str,
@@ -141,7 +228,7 @@ def _run_agents_sync(
     repo_name: str | None,
     max_rounds: int = 200,
 ) -> dict[str, Any]:
-    run_output_dir = ROOT_DIR / "outputs" / "generated_repo" / run_id
+    run_output_dir = GENERATED_ROOT / run_id
     run_output_dir.mkdir(parents=True, exist_ok=True)
 
     bus = MessageBus()
@@ -171,6 +258,8 @@ def _run_agents_sync(
 
     round_no = 1
     github_repo_url: str | None = None
+    download_path: str | None = None
+    actual_repo_path: str = str(run_output_dir)
     token_ctx = ACTIVE_GITHUB_TOKEN.set(github_token)
 
     try:
@@ -183,15 +272,21 @@ def _run_agents_sync(
             agent = handlers.get(to_agent)
             if agent is not None:
                 outcome = agent.process(msg)
-                if isinstance(outcome, dict) and outcome.get("github_repo_url"):
-                    github_repo_url = outcome["github_repo_url"]
+                if isinstance(outcome, dict):
+                    if outcome.get("github_repo_url"):
+                        github_repo_url = outcome["github_repo_url"]
+                    if outcome.get("download_path"):
+                        download_path = outcome["download_path"]
+                    if to_agent == "code_scaffold" and outcome.get("repo_path"):
+                        actual_repo_path = outcome["repo_path"]
             round_no += 1
     finally:
         ACTIVE_GITHUB_TOKEN.reset(token_ctx)
 
     return {
         "rounds": round_no - 1,
-        "repo_path": str(run_output_dir),
+        "repo_path": actual_repo_path,
+        "download_path": download_path,
         "github_repo_url": github_repo_url,
         "history_count": len(getattr(bus, "history", [])),
     }

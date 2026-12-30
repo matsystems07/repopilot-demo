@@ -1,5 +1,9 @@
 from contextlib import contextmanager
 import os
+from pathlib import Path
+import re
+import shutil
+from typing import Any, Dict
 
 from models import make_message
 from tools import (
@@ -13,6 +17,10 @@ try:
 except Exception:  # Allows standalone CLI runs if api.main isn't loaded
     def get_current_github_token() -> str | None:
         return None
+
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+DOWNLOADS_ROOT = (REPO_ROOT / "outputs" / "downloads").resolve()
 
 
 @contextmanager
@@ -37,50 +45,113 @@ class GitHubRepoAgent:
         self.name = "github_repo"
         self.bus = bus
 
+    def _safe_archive_name(self, idea: str, repo_dir: Path) -> str:
+        base = re.sub(r"[^a-z0-9_-]+", "-", (idea or repo_dir.name).lower()).strip("-")
+        base = base[:48].strip("-") or "generated-repo"
+        short_id = repo_dir.name[-8:] if repo_dir.name else "bundle"
+        return f"{base}-{short_id}"
+
+    def _bundle_folder_zip(self, repo_path: str, idea: str) -> str:
+        if not repo_path:
+            return ""
+        src = Path(repo_path).resolve()
+        if not src.exists() or not src.is_dir() or src == REPO_ROOT.resolve():
+            return ""
+
+        DOWNLOADS_ROOT.mkdir(parents=True, exist_ok=True)
+        archive_base = DOWNLOADS_ROOT / self._safe_archive_name(idea, src)
+        zip_path = shutil.make_archive(
+            base_name=str(archive_base),
+            format="zip",
+            root_dir=str(src.parent),
+            base_dir=src.name,
+        )
+        return zip_path
+
+    def _emit_result(
+        self,
+        *,
+        status: str,
+        idea: str,
+        focus: str,
+        specification: Dict[str, Any],
+        repo_path: str,
+        scaffold: Dict[str, Any],
+        generated_docs: Dict[str, Any],
+        parent_message_id: str | None,
+        repo_created: bool = False,
+        github_repo_url: str = "",
+        uploaded_files: list | None = None,
+        download_path: str = "",
+        error: str | None = None,
+    ) -> Dict[str, Any]:
+        payload: Dict[str, Any] = {
+            "status": status,
+            "idea": idea,
+            "focus": focus,
+            "specification": specification,
+            "repo_path": repo_path,
+            "scaffold": scaffold,
+            "generated_docs": generated_docs,
+            "repo_created": repo_created,
+            "github_repo_url": github_repo_url,
+            "uploaded_files": uploaded_files or [],
+            "download_path": download_path,
+            "download_ready": bool(download_path),
+        }
+        if error:
+            payload["error"] = error
+
+        response = make_message(
+            from_agent="github_repo",
+            to_agent="orchestrator",
+            message_type="github_repo_completed",
+            payload=payload,
+            parent_message_id=parent_message_id,
+        )
+        self.bus.send(response)
+        return {
+            "github_repo_url": github_repo_url,
+            "download_path": download_path,
+            "repo_path": repo_path,
+        }
+
     def process(self, message):
         print(f"\n[{self.name}] Received message:")
         print(message)
 
-        payload = message.get("payload", {})
+        payload = message.get("payload") or {}
         idea = payload.get("idea", "")
         focus = payload.get("focus", "Push generated repository to GitHub")
-        specification = payload.get("specification", {})
+        specification = payload.get("specification") or {}
         repo_path = payload.get("repo_path", "")
-        scaffold = payload.get("scaffold", {})
-        generated_docs = payload.get("generated_docs", {})
+        scaffold = payload.get("scaffold") or {}
+        generated_docs = payload.get("generated_docs") or {}
         parent_message_id = message.get("message_id") or message.get("messageid")
+
+        download_path = self._bundle_folder_zip(repo_path, idea)
+        if download_path:
+            print(f"[{self.name}] Created downloadable archive: {download_path}")
 
         token = get_current_github_token() or os.getenv("GITHUB_TOKEN")
 
         with _scoped_github_token(token):
-            if not github_env_ready():
+            if not token or not github_env_ready():
                 print(
-                    f"[{self.name}] GitHub environment not configured yet. "
-                    "Skipping remote sync."
+                    f"[{self.name}] No GitHub account/token active. "
+                    "Skipping remote repo and keeping local download bundle."
                 )
-
-                response = make_message(
-                    from_agent="github_repo",
-                    to_agent="orchestrator",
-                    message_type="github_repo_completed",
-                    payload={
-                        "status": "skipped",
-                        "idea": idea,
-                        "focus": focus,
-                        "specification": specification,
-                        "repo_path": repo_path,
-                        "scaffold": scaffold,
-                        "generated_docs": generated_docs,
-                        "repo_created": False,
-                        "github_repo_url": "",
-                        "uploaded_files": [],
-                        "error": "GitHub token or environment variables are missing.",
-                    },
+                return self._emit_result(
+                    status="downloaded_only",
+                    idea=idea,
+                    focus=focus,
+                    specification=specification,
+                    repo_path=repo_path,
+                    scaffold=scaffold,
+                    generated_docs=generated_docs,
                     parent_message_id=parent_message_id,
+                    download_path=download_path,
                 )
-                self.bus.send(response)
-                print(f"[{self.name}] Sent skipped result back to orchestrator.")
-                return {"github_repo_url": ""}
 
             try:
                 print(f"[{self.name}] Ensuring GitHub repo exists...")
@@ -93,50 +164,33 @@ class GitHubRepoAgent:
                     commit_prefix="RepoPilot upload",
                 )
 
-                response = make_message(
-                    from_agent="github_repo",
-                    to_agent="orchestrator",
-                    message_type="github_repo_completed",
-                    payload={
-                        "status": "success",
-                        "idea": idea,
-                        "focus": focus,
-                        "specification": specification,
-                        "repo_path": repo_path,
-                        "scaffold": scaffold,
-                        "generated_docs": generated_docs,
-                        "repo_created": was_created,
-                        "github_repo_url": repo.html_url,
-                        "uploaded_files": uploaded_files,
-                    },
+                print(f"[{self.name}] Sent GitHub sync + download result back to orchestrator.")
+                return self._emit_result(
+                    status="success",
+                    idea=idea,
+                    focus=focus,
+                    specification=specification,
+                    repo_path=repo_path,
+                    scaffold=scaffold,
+                    generated_docs=generated_docs,
                     parent_message_id=parent_message_id,
+                    repo_created=was_created,
+                    github_repo_url=repo.html_url,
+                    uploaded_files=uploaded_files,
+                    download_path=download_path,
                 )
-                self.bus.send(response)
-                print(f"[{self.name}] Sent GitHub sync result back to orchestrator.")
-                return {"github_repo_url": repo.html_url}
 
             except Exception as e:
                 print(f"[{self.name}] GitHub sync failed: {e}")
-
-                response = make_message(
-                    from_agent="github_repo",
-                    to_agent="orchestrator",
-                    message_type="github_repo_completed",
-                    payload={
-                        "status": "failed",
-                        "idea": idea,
-                        "focus": focus,
-                        "specification": specification,
-                        "repo_path": repo_path,
-                        "scaffold": scaffold,
-                        "generated_docs": generated_docs,
-                        "repo_created": False,
-                        "github_repo_url": "",
-                        "uploaded_files": [],
-                        "error": str(e),
-                    },
+                return self._emit_result(
+                    status="downloaded_only",
+                    idea=idea,
+                    focus=focus,
+                    specification=specification,
+                    repo_path=repo_path,
+                    scaffold=scaffold,
+                    generated_docs=generated_docs,
                     parent_message_id=parent_message_id,
+                    download_path=download_path,
+                    error=str(e),
                 )
-                self.bus.send(response)
-                print(f"[{self.name}] Sent failure result back to orchestrator.")
-                return {"github_repo_url": ""}
