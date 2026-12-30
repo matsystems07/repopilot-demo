@@ -2,6 +2,7 @@ import hashlib
 import json
 import os
 import re
+from pathlib import Path
 from typing import Any, Dict
 
 from models import make_message
@@ -35,7 +36,6 @@ class CodeScaffoldAgent:
         digest = hashlib.sha1(raw.encode("utf-8")).hexdigest()[:8]
         candidate = f"{base}-{digest}"
 
-        # Ensure UTF-8 byte length stays well under POSIX NAME_MAX (255 bytes)
         while len(candidate.encode("utf-8")) > MAX_PATH_COMPONENT_BYTES and len(base) > 1:
             base = base[:-1].rstrip("-_")
             candidate = f"{base or 'repo'}-{digest}"
@@ -47,6 +47,24 @@ class CodeScaffoldAgent:
             cleaned = f"Project{cleaned}"
         return f"{cleaned}App"
 
+    def _resolve_root_folder(self, payload: Dict[str, Any], project_slug: str) -> str:
+        repo_root = Path(__file__).resolve().parent.parent
+        outputs_base = (repo_root / "outputs" / "generated_repo").resolve()
+        outputs_base.mkdir(parents=True, exist_ok=True)
+
+        requested = payload.get("output_dir") or payload.get("repo_path")
+        if requested:
+            candidate = Path(str(requested))
+            resolved = (
+                candidate if candidate.is_absolute() else (repo_root / candidate)
+            ).resolve()
+            # Guard against writing to repo root, outputs/generated_repo itself, or escaping it
+            if resolved == outputs_base or outputs_base not in resolved.parents:
+                resolved = (outputs_base / project_slug).resolve()
+            return str(resolved)
+
+        return str((outputs_base / project_slug).resolve())
+
     def _write_file(self, path: str, content: str) -> None:
         parent = os.path.dirname(path)
         if parent:
@@ -54,7 +72,7 @@ class CodeScaffoldAgent:
         with open(path, "w", encoding="utf-8") as f:
             f.write(content)
 
-    def process(self, message: Dict[str, Any]) -> None:
+    def process(self, message: Dict[str, Any]) -> Dict[str, Any]:
         print(f"\n[{self.name}] Received message:")
         print(message)
 
@@ -70,7 +88,7 @@ class CodeScaffoldAgent:
         class_name = self._safe_class_name(project_title)
         project_slug = self._safe_slug(idea)
 
-        root_folder = os.path.join("outputs", "generated_repo", project_slug)
+        root_folder = self._resolve_root_folder(payload, project_slug)
         os.makedirs(root_folder, exist_ok=True)
         print(f"[{self.name}] Created root folder: {root_folder}")
 
@@ -78,8 +96,6 @@ class CodeScaffoldAgent:
             "agents",
             "dashboard",
             "evaluation",
-            os.path.join("outputs", "generated_repo"),
-            os.path.join("outputs", "logs"),
             "prompts",
             "tests",
             "docs",
@@ -351,23 +367,26 @@ outputs/logs/
             "files": list(files_to_create.keys()),
         }
 
+        result_payload = {
+            "status": "success",
+            "idea": idea,
+            "focus": focus,
+            "specification": specification,
+            "repo_path": root_folder,
+            "scaffold": scaffold,
+            "created_folders": created_folders,
+            "created_files": created_files,
+        }
+
         parent_id = message.get("messageid") or message.get("message_id")
         response_message = make_message(
             from_agent="code_scaffold",
             to_agent="orchestrator",
             message_type="result",
-            payload={
-                "status": "success",
-                "idea": idea,
-                "focus": focus,
-                "specification": specification,
-                "repo_path": root_folder,
-                "scaffold": scaffold,
-                "created_folders": created_folders,
-                "created_files": created_files,
-            },
+            payload=result_payload,
             parent_message_id=parent_id,
         )
 
         self.bus.send(response_message)
         print(f"[{self.name}] Sent scaffold result back to orchestrator.")
+        return result_payload
