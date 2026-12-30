@@ -40,7 +40,7 @@ ACTIVE_GITHUB_TOKEN: ContextVar[Optional[str]] = ContextVar("active_github_token
 def _call_with_optional_token(fn, token: str, *args, **kwargs):
     sig = inspect.signature(fn)
     if "token" in sig.parameters:
-        kwargs["token"] = token
+        kwargs.setdefault("token", token)
     return fn(*args, **kwargs)
 
 
@@ -170,7 +170,7 @@ class GitHubRepoAgent:
         token, token_source = self._resolve_token(payload)
         print(f"[{self.name}] GitHub token source: {token_source} (repo_name={repo_name}, create_new={create_new})")
 
-        if not token or not _call_with_optional_token(github_env_ready, token, token):
+        if not token or not _call_with_optional_token(github_env_ready, token):
             print(f"[{self.name}] No usable GitHub token. Keeping local download bundle.")
             return self._emit_result(
                 status="downloaded_only",
