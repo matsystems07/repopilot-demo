@@ -10,12 +10,14 @@ class OrchestratorAgent:
         print(f"\n[{self.name}] Received message:")
         print(message)
 
-        sender = message.get("fromagent", "")
-        payload = message.get("payload", {})
+        sender = message.get("from_agent") or message.get("fromagent") or ""
+        parent_id = message.get("message_id") or message.get("messageid")
+        payload = message.get("payload") or {}
 
         if sender == "system":
             idea = payload.get("idea", "")
             focus = payload.get("focus", "")
+            output_dir = payload.get("output_dir", "")
 
             print(f"[orchestrator] Project idea: {idea}")
             print(f"[orchestrator] Focus: {focus}")
@@ -27,9 +29,10 @@ class OrchestratorAgent:
                 message_type="task",
                 payload={
                     "idea": idea,
+                    "output_dir": output_dir,
                     "focus": "Create a structured open-source project specification including users, problem, core features, repo goals, docs needs, and roadmap inputs.",
                 },
-                parent_message_id=message.get("messageid"),
+                parent_message_id=parent_id,
             )
             self.bus.send(spec_task)
             print("[orchestrator] Sent task message to project_spec.")
@@ -40,6 +43,7 @@ class OrchestratorAgent:
             print(payload)
 
             idea = payload.get("idea", "")
+            output_dir = payload.get("output_dir", "")
             specification = payload.get("specification", {})
 
             print("[orchestrator] Sending task to Code Scaffold Agent...")
@@ -50,10 +54,11 @@ class OrchestratorAgent:
                 message_type="task",
                 payload={
                     "idea": idea,
+                    "output_dir": output_dir,
                     "focus": "Generate a starter repository scaffold from the approved project specification.",
                     "specification": specification,
                 },
-                parent_message_id=message.get("messageid"),
+                parent_message_id=parent_id,
             )
             self.bus.send(scaffold_task)
             print("[orchestrator] Sent task message to code_scaffold.")
@@ -66,6 +71,7 @@ class OrchestratorAgent:
             idea = payload.get("idea", "")
             specification = payload.get("specification", {})
             repo_path = payload.get("repo_path", "")
+            output_dir = payload.get("output_dir") or repo_path
             scaffold = payload.get("scaffold", {})
 
             print("[orchestrator] Sending task to Documentation Agent...")
@@ -76,13 +82,14 @@ class OrchestratorAgent:
                 message_type="task",
                 payload={
                     "idea": idea,
+                    "output_dir": output_dir,
                     "focus": "Generate project documentation for the scaffolded repository.",
                     "specification": specification,
                     "repo_path": repo_path,
                     "scaffold": scaffold,
                     "revision_round": 0,
                 },
-                parent_message_id=message.get("messageid"),
+                parent_message_id=parent_id,
             )
             self.bus.send(docs_task)
             print("[orchestrator] Sent task message to documentation.")
@@ -95,11 +102,11 @@ class OrchestratorAgent:
             idea = payload.get("idea", "")
             specification = payload.get("specification", {})
             repo_path = payload.get("repo_path", "")
+            output_dir = payload.get("output_dir") or repo_path
             scaffold = payload.get("scaffold", {})
             generated_docs = payload.get("generated_docs", {})
             revision_round = payload.get("revision_round", 0)
 
-            # If this documentation message is from a revision pass, stop here
             if revision_round > 0:
                 print("[orchestrator] Revised documentation received.")
                 print("[orchestrator] Revision loop complete.")
@@ -114,13 +121,14 @@ class OrchestratorAgent:
                 message_type="task",
                 payload={
                     "idea": idea,
+                    "output_dir": output_dir,
                     "focus": "Create or sync the generated repository to GitHub.",
                     "specification": specification,
                     "repo_path": repo_path,
                     "scaffold": scaffold,
                     "generated_docs": generated_docs,
                 },
-                parent_message_id=message.get("messageid"),
+                parent_message_id=parent_id,
             )
             self.bus.send(github_task)
             print("[orchestrator] Sent task message to github_repo.")
@@ -133,6 +141,7 @@ class OrchestratorAgent:
             idea = payload.get("idea", "")
             specification = payload.get("specification", {})
             repo_path = payload.get("repo_path", "")
+            output_dir = payload.get("output_dir") or repo_path
             scaffold = payload.get("scaffold", {})
             generated_docs = payload.get("generated_docs", {})
             github_repo_url = payload.get("github_repo_url", "")
@@ -145,6 +154,7 @@ class OrchestratorAgent:
                 message_type="task",
                 payload={
                     "idea": idea,
+                    "output_dir": output_dir,
                     "focus": "Review generated outputs and propose follow-up issues.",
                     "specification": specification,
                     "repo_path": repo_path,
@@ -152,7 +162,7 @@ class OrchestratorAgent:
                     "generated_docs": generated_docs,
                     "github_repo_url": github_repo_url,
                 },
-                parent_message_id=message.get("messageid"),
+                parent_message_id=parent_id,
             )
             self.bus.send(feedback_task)
             print("[orchestrator] Sent task message to issue_feedback.")
@@ -165,6 +175,7 @@ class OrchestratorAgent:
             idea = payload.get("idea", "")
             specification = payload.get("specification", {})
             repo_path = payload.get("repo_path", "")
+            output_dir = payload.get("output_dir") or repo_path
             scaffold = payload.get("scaffold", {})
             generated_docs = payload.get("generated_docs", {})
             revision_needed = payload.get("revision_needed", False)
@@ -187,6 +198,7 @@ class OrchestratorAgent:
                     message_type="task",
                     payload={
                         "idea": idea,
+                        "output_dir": output_dir,
                         "focus": "Revise the project documentation based on issue feedback and improve clarity, completeness, and contributor readiness.",
                         "specification": specification,
                         "repo_path": repo_path,
@@ -195,7 +207,7 @@ class OrchestratorAgent:
                         "revision_round": 1,
                         "revision_notes": revision_notes,
                     },
-                    parent_message_id=message.get("messageid"),
+                    parent_message_id=parent_id,
                 )
                 self.bus.send(revision_task)
                 print("[orchestrator] Sent revision task to documentation.")
