@@ -1,4 +1,6 @@
 import os
+import re
+import uuid
 from typing import Optional
 
 from dotenv import load_dotenv
@@ -112,38 +114,62 @@ def get_github_repo(token: Optional[str] = None, repo_name: Optional[str] = None
     return github_client.get_repo(f"{gh_user.login}/{target_repo}")
 
 
+def _build_unique_repo_name(repo_name: Optional[str] = None, idea: Optional[str] = None) -> str:
+    if repo_name and repo_name.strip():
+        cleaned = re.sub(r"[^a-z0-9-]+", "-", repo_name.strip().lower()).strip("-")
+        cleaned = re.sub(r"-{2,}", "-", cleaned)[:90].strip("-")
+        if cleaned:
+            return cleaned
+
+    base = re.sub(r"[^a-z0-9-]+", "-", (idea or "repopilot-project").lower()).strip("-")
+    base = re.sub(r"-{2,}", "-", base)[:60].strip("-") or "repopilot-project"
+    suffix = uuid.uuid4().hex[:6]
+    return f"{base}-{suffix}"
+
+
 def ensure_github_repo(
     private: bool = False,
     auto_init: bool = False,
     token: Optional[str] = None,
     repo_name: Optional[str] = None,
+    idea: Optional[str] = None,
+    create_new: bool = True,
 ):
     github_client = get_github_client(token)
     gh_user = github_client.get_user()
 
     # Always scope to the token owner's account so OAuth users never push to GITHUB_OWNER
     target_owner = gh_user.login
-    target_repo_name = repo_name or os.getenv("GITHUB_REPO_NAME") or "repopilot-demo"
+    target_repo_name = _build_unique_repo_name(repo_name=repo_name, idea=idea)
 
-    try:
-        repo = github_client.get_repo(f"{target_owner}/{target_repo_name}")
-        return repo, False
-    except UnknownObjectException:
-        repo = gh_user.create_repo(
-            name=target_repo_name,
-            private=private,
-            auto_init=auto_init,
-        )
-        return repo, True
-    except GithubException as e:
-        if e.status == 404:
-            repo = gh_user.create_repo(
-                name=target_repo_name,
-                private=private,
-                auto_init=auto_init,
-            )
-            return repo, True
-        raise
+    if not create_new:
+        try:
+            repo = github_client.get_repo(f"{target_owner}/{target_repo_name}")
+            return repo, False
+        except UnknownObjectException:
+            pass
+        except GithubException as e:
+            if e.status != 404:
+                raise
+
+    candidate = target_repo_name
+    for _ in range(3):
+        try:
+            github_client.get_repo(f"{target_owner}/{candidate}")
+            candidate = f"{target_repo_name[:80].rstrip('-')}-{uuid.uuid4().hex[:5]}"
+        except UnknownObjectException:
+            break
+        except GithubException as e:
+            if e.status == 404:
+                break
+            raise
+
+    repo = gh_user.create_repo(
+        name=candidate,
+        private=private,
+        auto_init=auto_init,
+    )
+    return repo, True
 
 
 def upsert_file_to_github(repo, path_in_repo: str, content: str, commit_message: str):
